@@ -167,6 +167,7 @@ Human
 | [`AGENTS.md`](AGENTS.md) | 所有执行 Agent（机器 L0） | 每个执行/恢复/接管角色进入 normative rules 时首先读取 |
 | [Architect Discovery 边界](20_ROLES/ARCHITECT_DISCOVERY.md) | 新领域/重大架构阶段的 Architect | Architecture Discovery 属于 Architect；按现有 [ARCH-0](docs/ARCHITECT_RECONNAISSANCE.md) 调研并裁决后再授权实施 |
 | [Research & Factory Experience](docs/research/README.md) | Architect 定期更新技术图景或比较外部 Agent/provider 时 | 2026-11-17 治理/恢复技术综述，以及 Antigravity、ZCode、Magpie 等有限实证；全属 L3 evidence，不能代替 runtime/gate 验收 |
+| [Magpie AI 网关](40_GUIDES/MAGPIE_GATEWAY.md) | 采用 Magpie 的 Human / Agent | 多供应商与账号池、Library 分发、宿主接入（按需阅读） |
 | [Foreman 角色合同](20_ROLES/FOREMAN.md) | 新派单 / 接任 Foreman | 对父级 Work 负责、安排子对话与 durable 回写时 targeted 阅读 |
 | [本地施工日志](30_PROTOCOLS/LOCAL_WORKSITE_LOG.md) | 有长期现场、跨会话或重要非 GitHub 原件的工头 | 保存未回写事实、交接与恢复线索；短 GitHub-only 任务不强制建日志 |
 | [软件工程实践](30_PROTOCOLS/SOFTWARE_ARCHITECTURE_PRACTICE.md) / [阶段图示](30_PROTOCOLS/DIAGRAM_AS_CODE.md#31-阶段性进展图示与领域边界复盘) | 处理实质领域/模块/接口变更的 Architect | 解释责任与变化边界，用当前图源和真实 delta 复盘；窄修复不强制绘图 |
