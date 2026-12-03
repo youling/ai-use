@@ -4,6 +4,10 @@
 
 [工艺待办](BACKLOG.md) · [专题研究](../docs/research/README.md) · [角色与权限](../20_ROLES/README.md) · [证据归属](../30_PROTOCOLS/OWNER_INSTANCE_BOUNDARY.md)
 
+## 使用教程
+
+- [用 Magpie 给 DSH 子智能体配置动态模型池](MAGPIE_DSH_DELEGATION.md)。适合维护者、主对话和验收者，覆盖账号校验、一次授权、派工与用量对账。
+
 ## 从一次观察到采用
 
 ```mermaid
