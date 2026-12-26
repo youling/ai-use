@@ -6,8 +6,12 @@
 
 ## 使用教程
 
-- [让 Windows 上的 Codex 安装 billion-context](CODEX_BILLION_CONTEXT.md)。复制给 Agent 的指令、自动安装、真实请求验收、压缩恢复和回滚。
+- [为 Windows 上的 Codex 安装 billion-context](CODEX_BILLION_CONTEXT.md)。使用 ChatGPT 账号登录的桌面用户可把指令交给本机 Agent，验证真实请求和压缩恢复，断网时也可回滚。[安装器](../capabilities/codex-bili/bili.py)和[回滚测试](../capabilities/codex-bili/test_recovery.py)随 [PR #205](https://github.com/youling/ai-use/pull/205) 合并。换机后需重新验收。
 - [用 Magpie 给 DSH 子智能体配置动态模型池](MAGPIE_DSH_DELEGATION.md)。适合维护者、主对话和验收者，覆盖账号校验、一次授权、派工与用量对账。
+
+## 待验收工具
+
+- [WinX-PS7 复审与实机验收](BACKLOG.md#craft-004-winx-ps7)。供 Windows 维护者核对 PowerShell 7 更新、Win+X 入口切换和撤销行为。脚本尚未发布。
 
 ## 从一次观察到采用
 

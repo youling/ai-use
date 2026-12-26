@@ -31,6 +31,8 @@
 
 [路由总览](docs/ROUTING_INDEX.md) · [规则路由目录源](ROUTING_CATALOG.yaml) · [人机协作工艺](agent-craft/README.md)
 
+**Windows 工具** · [为 Codex 安装、验证和回滚 billion-context](agent-craft/CODEX_BILLION_CONTEXT.md) · [WinX-PS7 更新 PowerShell 7 并切换 Win+X 入口（未发布，查看验收进度）](agent-craft/BACKLOG.md#craft-004-winx-ps7)
+
 ---
 
 ## Architecture at a glance
