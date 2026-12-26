@@ -50,6 +50,8 @@ class RecoveryTest(unittest.TestCase):
             (dist / name).touch()
 
     def shell(self, script, s, pid=0):
+        if "Select-Object -ExpandProperty ProcessId" in script:
+            return "42" if self.listener == "ours" else ""
         if not pid:
             return {"ours": "42", "foreign": "busy", None: ""}[self.listener]
         self.assertEqual((self.listener, pid), ("ours", 42))
@@ -163,7 +165,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertIsNone(self.listener)
         self.assertFalse(self.state.exists())
 
-    def test_restore_backup_during_rollback(self):
+    def restore_after_timeout(self):
         self.command("install")
         installed = self.config.read_bytes()
         self.fail_stop = True
@@ -174,10 +176,84 @@ class RecoveryTest(unittest.TestCase):
                    if p.read_bytes() == installed]
         self.config.write_bytes(backup.read_bytes())
         self.fail_stop = False
+
+    def test_restore_backup_during_rollback(self):
+        self.restore_after_timeout()
         self.command("rollback")
         self.assertEqual(self.config.read_bytes(), self.original)
         self.assertIsNone(self.listener)
         self.assertFalse(self.state.exists())
+
+    def test_mcp_only_restore_allows_reinstall(self):
+        self.restore_after_timeout()
+        s = json.loads(self.state.read_bytes())
+        head, _ = bili.blocks(s)
+        self.config.write_bytes(self.config.read_bytes().removeprefix(head))
+        d = bili.parse(self.config.read_bytes())
+        self.assertNotIn("openai_base_url", d)
+        self.assertIn("bili", d["mcp_servers"])
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertIsNone(self.registration)
+        self.assertIsNone(self.listener)
+        self.assertFalse(self.state.exists())
+        self.command("install")
+        self.command("rollback")
+
+    def test_only_mcp_without_surrounding_blank_lines(self):
+        self.restore_after_timeout()
+        s = json.loads(self.state.read_bytes())
+        self.config.write_bytes(bili.blocks(s)[1].strip().replace(b"\n", b"\r\n"))
+        self.command("rollback")
+        self.assertEqual(bili.parse(self.config.read_bytes()), {})
+        self.assertFalse(self.state.exists())
+
+    def test_modified_mcp_keeps_record_and_service(self):
+        self.restore_after_timeout()
+        s = json.loads(self.state.read_bytes())
+        changed = self.original + bili.blocks(s)[1] + b'EXTRA = "user"\n'
+        self.config.write_bytes(changed)
+        with self.assertRaisesRegex(RuntimeError, "Bili settings changed"):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.assertEqual(self.config.read_bytes(), changed)
+        self.assertEqual(self.listener, "ours")
+
+    def test_mcp_reappears_before_archive(self):
+        self.command("install")
+        stop = bili.stop
+
+        def restore_mcp(s):
+            stop(s)
+            self.config.write_bytes(self.original + bili.blocks(s)[1])
+
+        with patch.object(bili, "stop", restore_mcp), self.assertRaisesRegex(RuntimeError, "MCP"):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+
+    def test_login_reappears_before_archive(self):
+        self.command("install")
+        stop = bili.stop
+
+        def restore_login(s):
+            stop(s)
+            self.registration = s["run"]
+
+        with patch.object(bili, "stop", restore_login), self.assertRaisesRegex(RuntimeError, "login"):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.command("rollback")
+        self.assertIsNone(self.registration)
+
+    def test_service_still_running_after_stop(self):
+        self.command("install")
+        with patch.object(bili, "stop"), self.assertRaisesRegex(RuntimeError, "running"):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.command("rollback")
+        self.assertIsNone(self.listener)
 
     def test_unrecognized_route_format_keeps_service_and_record(self):
         self.interrupt_after_replace()

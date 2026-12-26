@@ -111,10 +111,13 @@ def edit(raw, s, remove=False):
         if server is not None:
             require(server == parse(tail)["mcp_servers"]["bili"],
                     "Bili settings changed. Review before rollback.")
-            if tail not in new:
-                tail = tail.replace(b"\n", b"\r\n")
-            require(new.count(tail) == 1, "Managed MCP lines changed. Check config and retry.")
-            new = new.replace(tail, b"", 1)
+            # Deleting the only top-level setting in an editor can strip
+            # blank lines around the block. Still require its exact contents.
+            crlf = tail.replace(b"\n", b"\r\n")
+            block = next((part for part in (tail, crlf, tail.strip(), crlf.strip())
+                          if new.count(part) == 1), None)
+            require(block, "Managed MCP lines changed. Check config and retry.")
+            new = new.replace(block, b"", 1)
             del d["mcp_servers"]["bili"]
             if not d["mcp_servers"] and "mcp_servers" not in parse(new):
                 del d["mcp_servers"]
@@ -310,25 +313,32 @@ def checkpoint(state, s, phase):
     s.update(updated)
 
 
+def references_mcp(config, s):
+    server = config.get("mcp_servers", {}).get("bili", {})
+    return (s["mcp"] in server.get("args", [])
+            or server.get("env", {}).get("BILI_MCP_PROXY") == s["proxy"])
+
+
 def require_detached(s):
-    """A journal phase or missing MCP entry cannot prove the model route is safe."""
+    """The route and MCP can be restored independently of each other."""
     require(not CONFIG.is_symlink(), "Cannot verify route through a config symlink.")
-    url = parse(read(CONFIG)).get("openai_base_url")
+    current = parse(read(CONFIG))
+    url = current.get("openai_base_url")
     if url is not None:
         target = urlsplit(url.strip())
         # A modified local URL may still depend on our listener. Never delete
         # an unfamiliar address or declare recovery while it uses this port.
         require(not (target.hostname in {"localhost", HOST, "::1"} and target.port == s["port"]),
                 "Codex route still points to the Bili port. Check config and retry rollback.")
+    require(not references_mcp(current, s),
+            "Managed Bili MCP is still configured. Check config and retry rollback.")
 
 
 def unwire(s):
     require(not CONFIG.is_symlink(), "Refusing to edit a symlink.")
     raw = read(CONFIG)
     current = parse(raw)
-    # A competing edit may have won before our first config replacement.
-    if (s["phase"] == "writing" and current.get("openai_base_url") != s["url"]
-            and current.get("mcp_servers", {}).get("bili", {}).get("args") != [s["mcp"]]):
+    if current.get("openai_base_url") != s["url"] and not references_mcp(current, s):
         return
     try:
         restored = edit(raw, s, remove=True)
@@ -348,24 +358,31 @@ def unwire(s):
     require_detached(s)
 
 
+def verify_cleanup(s):
+    # Check our exact process even if it is still starting or another process
+    # owns the port. Never target a foreign listener for termination.
+    running = powershell("""
+    Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+        Where-Object { $_.CommandLine -ceq $env:EXPECTED } |
+        Select-Object -ExpandProperty ProcessId
+    """, s)
+    require(not running, "Managed Bili process still running. Retry rollback.")
+    require(startup() != s["run"], "Managed login entry still present. Retry rollback.")
+    require_detached(s)
+
+
 def rollback(state, s):
     # Old successful installs have no phase. A crash between an action and
     # its checkpoint is safe: replay re-reads the resource first.
     phase = s.setdefault("phase", "active")
     require(phase in {"preparing", "starting", "writing", "registering", "active",
                       "unwiring", "removing_login", "stopping"}, "Unknown installation phase.")
-    if phase in {"active", "registering", "unwiring"}:
+    # Progress tells us what was attempted, not what is still present. Replay
+    # only owned resources and never use absence of one to infer another.
+    if phase not in {"preparing", "starting"}:
         checkpoint(state, s, "unwiring")
         unwire(s)
         checkpoint(state, s, "removing_login")
-    elif phase == "writing":
-        unwire(s)
-        checkpoint(state, s, "stopping")
-    elif phase in {"removing_login", "stopping"}:
-        # A backup may have been restored since the previous cleanup attempt.
-        if parse(read(CONFIG)).get("openai_base_url") == s["url"]:
-            unwire(s)
-    if s["phase"] == "removing_login":
         value = startup()
         if value == s["run"]:
             startup((s["run"], None))
@@ -375,9 +392,7 @@ def rollback(state, s):
     if s["phase"] in {"starting", "stopping"}:
         require_detached(s)
         stop(s)
-    # Re-read after process shutdown too. If the route came back, retain
-    # active.json so a subsequent offline rescue can unwind it.
-    require_detached(s)
+    verify_cleanup(s)
     state.rename(Path(s["dir"]) / "rolled-back.json")
     print("Rolled back. Retained private files:", s["dir"])
 
