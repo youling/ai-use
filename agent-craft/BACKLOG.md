@@ -10,7 +10,7 @@
 
 ## CRAFT-002｜上下文压缩与交互对照
 
-**进展。** 已形成对照方案，待同任务实跑。
+**进展。** [Windows Codex 安装与验收](CODEX_BILLION_CONTEXT.md)已验证代理接线和单次压缩恢复。原生压缩与插件仍待同任务对照。
 
 **验收。** 固定宿主、模型、输送链路、任务顺序与空闲窗口，对比宿主原生压缩与 billion-context。先证明请求经过插件，再记录实际压缩、恢复调用、成本与早期授权条件是否保留。用同一个任务测交接人能否及时找到下一步、停止或纠正错误操作。 [插件接线说明](https://github.com/ranxianglei/billion-context/blob/HEAD/docs/clients.md)
 

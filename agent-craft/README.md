@@ -6,6 +6,7 @@
 
 ## 使用教程
 
+- [让 Windows 上的 Codex 安装 billion-context](CODEX_BILLION_CONTEXT.md)。复制给 Agent 的指令、自动安装、真实请求验收、压缩恢复和回滚。
 - [用 Magpie 给 DSH 子智能体配置动态模型池](MAGPIE_DSH_DELEGATION.md)。适合维护者、主对话和验收者，覆盖账号校验、一次授权、派工与用量对账。
 
 ## 从一次观察到采用
