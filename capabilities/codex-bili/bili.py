@@ -12,6 +12,7 @@ import tempfile
 import time
 import tomllib
 import urllib.request
+from urllib.parse import urlsplit
 import uuid
 
 SOURCE = Path(__file__).resolve().parent
@@ -199,6 +200,9 @@ def stop(s):
         print("Port now in use by another listener. Left untouched.")
         return
     if pid:
+        # Listener discovery may take seconds. Recheck before terminating it.
+        if s.get("phase") in {"starting", "stopping"}:
+            require_detached(s)
         powershell("""
         $p = Get-Process -Id $env:TARGET
         $null = $p.Handle
@@ -306,13 +310,25 @@ def checkpoint(state, s, phase):
     s.update(updated)
 
 
+def require_detached(s):
+    """A journal phase or missing MCP entry cannot prove the model route is safe."""
+    require(not CONFIG.is_symlink(), "Cannot verify route through a config symlink.")
+    url = parse(read(CONFIG)).get("openai_base_url")
+    if url is not None:
+        target = urlsplit(url.strip())
+        # A modified local URL may still depend on our listener. Never delete
+        # an unfamiliar address or declare recovery while it uses this port.
+        require(not (target.hostname in {"localhost", HOST, "::1"} and target.port == s["port"]),
+                "Codex route still points to the Bili port. Check config and retry rollback.")
+
+
 def unwire(s):
     require(not CONFIG.is_symlink(), "Refusing to edit a symlink.")
     raw = read(CONFIG)
     current = parse(raw)
     # A competing edit may have won before our first config replacement.
-    if s["phase"] == "writing" and current.get("mcp_servers", {}).get(
-            "bili", {}).get("args") != [s["mcp"]]:
+    if (s["phase"] == "writing" and current.get("openai_base_url") != s["url"]
+            and current.get("mcp_servers", {}).get("bili", {}).get("args") != [s["mcp"]]):
         return
     try:
         restored = edit(raw, s, remove=True)
@@ -329,8 +345,7 @@ def unwire(s):
         raise
     if restored != raw:
         replace(CONFIG, raw, restored)
-    require(parse(read(CONFIG)).get("openai_base_url") != s["url"],
-            "Route changed concurrently. Retry rollback.")
+    require_detached(s)
 
 
 def rollback(state, s):
@@ -346,6 +361,10 @@ def rollback(state, s):
     elif phase == "writing":
         unwire(s)
         checkpoint(state, s, "stopping")
+    elif phase in {"removing_login", "stopping"}:
+        # A backup may have been restored since the previous cleanup attempt.
+        if parse(read(CONFIG)).get("openai_base_url") == s["url"]:
+            unwire(s)
     if s["phase"] == "removing_login":
         value = startup()
         if value == s["run"]:
@@ -354,7 +373,11 @@ def rollback(state, s):
             print("Different login entry. Left untouched.")
         checkpoint(state, s, "stopping")
     if s["phase"] in {"starting", "stopping"}:
+        require_detached(s)
         stop(s)
+    # Re-read after process shutdown too. If the route came back, retain
+    # active.json so a subsequent offline rescue can unwind it.
+    require_detached(s)
     state.rename(Path(s["dir"]) / "rolled-back.json")
     print("Rolled back. Retained private files:", s["dir"])
 

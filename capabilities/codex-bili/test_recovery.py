@@ -130,7 +130,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.listener, "foreign")
         self.assertEqual(self.stops, 0)
 
-    def test_abrupt_exit_after_replace(self):
+    def interrupt_after_replace(self):
         commit = bili.replace
 
         def interrupt(path, before, after):
@@ -144,11 +144,82 @@ class RecoveryTest(unittest.TestCase):
                 self.command("install")
         self.assertEqual(json.loads(self.state.read_bytes())["phase"], "writing")
         self.assertIn(b"openai_base_url", self.config.read_bytes())
+
+    def test_abrupt_exit_after_replace(self):
+        self.interrupt_after_replace()
         with self.assertRaisesRegex(RuntimeError, "rollback"):
             self.command("install")
         self.command("rollback")
         self.assertEqual(self.config.read_bytes(), self.original)
         self.assertIsNone(self.listener)
+
+    def test_mcp_removed_after_interrupted_write(self):
+        self.interrupt_after_replace()
+        s = json.loads(self.state.read_bytes())
+        self.config.write_bytes(self.config.read_bytes().removesuffix(bili.blocks(s)[1]))
+        self.assertNotIn("mcp_servers", bili.parse(self.config.read_bytes()))
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertIsNone(self.listener)
+        self.assertFalse(self.state.exists())
+
+    def test_restore_backup_during_rollback(self):
+        self.command("install")
+        installed = self.config.read_bytes()
+        self.fail_stop = True
+        with self.assertRaises(TimeoutError):
+            self.command("rollback")
+        self.assertEqual(json.loads(self.state.read_bytes())["phase"], "stopping")
+        backup, = [p for p in self.config.parent.glob("config.toml.bak.*")
+                   if p.read_bytes() == installed]
+        self.config.write_bytes(backup.read_bytes())
+        self.fail_stop = False
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertIsNone(self.listener)
+        self.assertFalse(self.state.exists())
+
+    def test_unrecognized_route_format_keeps_service_and_record(self):
+        self.interrupt_after_replace()
+        s = json.loads(self.state.read_bytes())
+        raw = bili.blocks(s)[0].replace(b'"', b"'") + self.original
+        self.config.write_bytes(raw)
+        with self.assertRaisesRegex(RuntimeError, "route"):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.assertEqual(self.listener, "ours")
+        self.assertEqual(self.config.read_bytes(), raw)
+
+    def test_route_reappears_during_listener_lookup(self):
+        self.command("install")
+        installed = self.config.read_bytes()
+
+        def lookup(s):
+            self.config.write_bytes(installed)
+            return 42
+
+        with patch.object(bili, "owner", lookup), self.assertRaisesRegex(RuntimeError, "route"):
+            self.command("rollback")
+        self.assertEqual(self.listener, "ours")
+        self.assertTrue(self.state.exists())
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+
+    def test_route_reappears_while_stopping(self):
+        self.command("install")
+        installed = self.config.read_bytes()
+        stop = bili.stop
+
+        def restore(s):
+            stop(s)
+            self.config.write_bytes(installed)
+
+        with patch.object(bili, "stop", restore), self.assertRaisesRegex(RuntimeError, "route"):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertFalse(self.state.exists())
 
     def test_failed_install_and_failed_auto_recovery(self):
         self.fail_delete = True
