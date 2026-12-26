@@ -1,5 +1,6 @@
 """Install a private, pinned Bili for Windows Codex with ChatGPT login."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -32,17 +33,39 @@ def read(path):
     return path.read_bytes() if path.exists() else b""
 
 
+@contextmanager
+def exclusive():
+    """A second installer or login task must not race recovery. OS releases on exit."""
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / "installer.lock").open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:  # portable offline fault tests
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Installer busy. Retry after it exits.") from exc
+        yield
+
+
 def replace(path, before, after):
     """Keep an adjacent backup. Refuse a concurrent editor's changes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         f.write(after)
+        f.flush()
+        os.fsync(f.fileno())
         tmp = Path(f.name)
     try:
         if path.exists() and path == CONFIG:
             backup = path.with_name("config.toml.bak.bili-" + uuid.uuid4().hex)
             with backup.open("xb") as b:
                 b.write(before)
+                b.flush()
+                os.fsync(b.fileno())
             print("backup:", backup)
         require(read(path) == before, "Concurrent change. Check config and backup.")
         os.replace(tmp, path)
@@ -74,16 +97,26 @@ def edit(raw, s, remove=False):
     d = parse(raw)
     head, tail = blocks(s)
     if remove:
-        require(raw.startswith(head) and raw.count(tail) == 1,
-                "Managed lines changed. Review the backup and remove only Bili settings.")
-        new = raw[len(head):].replace(tail, b"", 1)
-        require(d["openai_base_url"] == s["url"] and
-                d["mcp_servers"]["bili"] == parse(tail)["mcp_servers"]["bili"],
-                "Bili settings changed. Review before rollback.")
-        d.pop("openai_base_url")
-        del d["mcp_servers"]["bili"]
-        if not d["mcp_servers"] and "mcp_servers" not in parse(new):
-            del d["mcp_servers"]
+        new = raw
+        if d.get("openai_base_url") == s["url"]:
+            # Top-level settings may have been prepended or converted to CRLF.
+            lines = raw.splitlines(keepends=True)
+            hits = [i for i, line in enumerate(lines) if line.strip() == head.strip()]
+            require(len(hits) == 1, "Managed route changed. Check config and retry rollback.")
+            del lines[hits[0]]
+            new = b"".join(lines)
+            del d["openai_base_url"]
+        server = d.get("mcp_servers", {}).get("bili")
+        if server is not None:
+            require(server == parse(tail)["mcp_servers"]["bili"],
+                    "Bili settings changed. Review before rollback.")
+            if tail not in new:
+                tail = tail.replace(b"\n", b"\r\n")
+            require(new.count(tail) == 1, "Managed MCP lines changed. Check config and retry.")
+            new = new.replace(tail, b"", 1)
+            del d["mcp_servers"]["bili"]
+            if not d["mcp_servers"] and "mcp_servers" not in parse(new):
+                del d["mcp_servers"]
         require(parse(new) == d, "Other settings would change.")
         return new
     eligible(d)
@@ -126,13 +159,22 @@ def fetch(s, suffix):
         return json.load(response)
 
 
+def command(s):
+    return [s["node"], s["entry"], "--no-auto-update", "--host", HOST,
+            "--port", str(s["port"]), "start"]
+
+
 def powershell(script, s, pid=0):
     exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     return sp.check_output([exe, "-NoProfile", "-NonInteractive", "-Command",
                             "$ErrorActionPreference='Stop';" + script],
-                           env=dict(os.environ, EXPECTED=s["entry"], TARGET=str(pid),
+                           env=dict(os.environ, EXPECTED=sp.list2cmdline(command(s)), TARGET=str(pid),
                                     PORT=str(s["port"])), timeout=25,
                            creationflags=sp.CREATE_NO_WINDOW, text=True).strip()
+
+
+class ForeignListener(RuntimeError):
+    pass
 
 
 def owner(s):
@@ -142,23 +184,28 @@ def owner(s):
     if (!$rows.Count) { exit 0 }
     if ($rows.Count -ne 1 -or $rows[0].LocalAddress -ne '127.0.0.1') { return 'busy' }
     $p = Get-CimInstance Win32_Process -Filter ("ProcessId="+$rows[0].OwningProcess)
-    if ($p.Name -ne 'node.exe' -or !$p.CommandLine -or !$p.CommandLine.Contains($env:EXPECTED)) { return 'busy' }
+    if ($p.Name -ne 'node.exe' -or $p.CommandLine -cne $env:EXPECTED) { return 'busy' }
     $p.ProcessId
     """, s)
-    require(result != 'busy', f"Port {s['port']} occupied by another listener.")
+    if result == "busy":
+        raise ForeignListener(f"Port {s['port']} occupied by another listener.")
     return int(result or 0)
 
 
 def stop(s):
-    pid = owner(s)
+    try:
+        pid = owner(s)
+    except ForeignListener:
+        print("Port now in use by another listener. Left untouched.")
+        return
     if pid:
         powershell("""
         $p = Get-Process -Id $env:TARGET
         $null = $p.Handle
         $w = Get-CimInstance Win32_Process -Filter ("ProcessId="+$p.Id)
-        if ($w.Name -ne 'node.exe' -or !$w.CommandLine.Contains($env:EXPECTED)) { exit 3 }
+        if ($w.Name -ne 'node.exe' -or $w.CommandLine -cne $env:EXPECTED) { exit 3 }
         $p.Kill()
-        $p.WaitForExit(5000)
+        if (!$p.WaitForExit(5000)) { throw 'Bili stop timed out. Retry rollback.' }
         """, s, pid)
 
 
@@ -188,8 +235,7 @@ def start(s):
     env.update(BILI_PERSIST="0", BILI_ADVISORY_CHECK="0", NO_PROXY="localhost,127.0.0.1",
                BILI_UPSTREAM_PROXY_MODE="auto" if s["upstream"] else "direct",
                BILI_UPSTREAM_PROXY=s["upstream"])
-    proc = sp.Popen([s["node"], s["entry"], "--no-auto-update", "--host", HOST,
-                     "--port", str(s["port"]), "start"], cwd=s["dir"], env=env,
+    proc = sp.Popen(command(s), cwd=s["dir"], env=env,
                     creationflags=sp.CREATE_NO_WINDOW, stdin=sp.DEVNULL, stdout=sp.DEVNULL,
                     stderr=sp.DEVNULL)
     try:
@@ -246,7 +292,71 @@ def probe(s):
     status = fetch(s, "plugin/status?conversationId=" + str(uuid.UUID(sid)))
     require(status.get("ok") and status.get("conversationId") == sid
             and (status.get("contextTokens") or 0) > 0, "No matching model traffic.")
-    print("OK: real Codex CLI reply and same-thread Bili usage. Check Desktop after restart.")
+    print("OK: real Codex CLI reply and same-thread Bili usage.",
+          "contextTokens =", status["contextTokens"], "Check Desktop after restart.")
+
+
+def checkpoint(state, s, phase):
+    """Record intent before each side effect. Never store config contents."""
+    before = read(state)
+    if before:
+        require(json.loads(before)["dir"] == s["dir"], "Different installation.")
+    updated = dict(s, phase=phase)
+    replace(state, before, json.dumps(updated).encode())
+    s.update(updated)
+
+
+def unwire(s):
+    require(not CONFIG.is_symlink(), "Refusing to edit a symlink.")
+    raw = read(CONFIG)
+    current = parse(raw)
+    # A competing edit may have won before our first config replacement.
+    if s["phase"] == "writing" and current.get("mcp_servers", {}).get(
+            "bili", {}).get("args") != [s["mcp"]]:
+        return
+    try:
+        restored = edit(raw, s, remove=True)
+    except RuntimeError:
+        # If the user changed the MCP block, still detach an intact network
+        # route. Keep the journal and the live service for manual review.
+        if current.get("openai_base_url") == s["url"]:
+            head = blocks(s)[0].strip()
+            candidate = b"".join(line for line in raw.splitlines(keepends=True)
+                                 if line.strip() != head)
+            del current["openai_base_url"]
+            if parse(candidate) == current:
+                replace(CONFIG, raw, candidate)
+        raise
+    if restored != raw:
+        replace(CONFIG, raw, restored)
+    require(parse(read(CONFIG)).get("openai_base_url") != s["url"],
+            "Route changed concurrently. Retry rollback.")
+
+
+def rollback(state, s):
+    # Old successful installs have no phase. A crash between an action and
+    # its checkpoint is safe: replay re-reads the resource first.
+    phase = s.setdefault("phase", "active")
+    require(phase in {"preparing", "starting", "writing", "registering", "active",
+                      "unwiring", "removing_login", "stopping"}, "Unknown installation phase.")
+    if phase in {"active", "registering", "unwiring"}:
+        checkpoint(state, s, "unwiring")
+        unwire(s)
+        checkpoint(state, s, "removing_login")
+    elif phase == "writing":
+        unwire(s)
+        checkpoint(state, s, "stopping")
+    if s["phase"] == "removing_login":
+        value = startup()
+        if value == s["run"]:
+            startup((s["run"], None))
+        elif value is not None:
+            print("Different login entry. Left untouched.")
+        checkpoint(state, s, "stopping")
+    if s["phase"] in {"starting", "stopping"}:
+        stop(s)
+    state.rename(Path(s["dir"]) / "rolled-back.json")
+    print("Rolled back. Retained private files:", s["dir"])
 
 
 def install(port, upstream, state):
@@ -286,28 +396,22 @@ def install(port, upstream, state):
             all(not k or (v["resolved"].startswith("https://registry.npmjs.org/") and
                           v["integrity"].startswith("sha512-")) for k, v in lock.items()),
             "Unexpected npm source or integrity.")
-    sp.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund",
-            "--registry=https://registry.npmjs.org/", "--replace-registry-host=never"],
-           cwd=root, check=True, timeout=240)
-    require(all(Path(s[k]).is_file() for k in ("entry", "mcp")), "Missing Bili files.")
-    start(s)
-    saved = registered = False
+    checkpoint(state, s, "preparing")
     try:
+        sp.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund",
+                "--registry=https://registry.npmjs.org/", "--replace-registry-host=never"],
+               cwd=root, check=True, timeout=240)
+        require(all(Path(s[k]).is_file() for k in ("entry", "mcp")), "Missing Bili files.")
+        checkpoint(state, s, "starting")
+        start(s)
+        checkpoint(state, s, "writing")
         replace(CONFIG, before, after)
-        saved = True
+        checkpoint(state, s, "registering")
         startup((None, run))
-        registered = True
         check(s)
-        with state.open("x", encoding="utf-8") as f:
-            json.dump(s, f)
+        checkpoint(state, s, "active")
     except BaseException:
-        try:
-            if saved:
-                replace(CONFIG, after, before)
-            if registered:
-                startup((run, None))
-        finally:
-            stop(s)
+        rollback(state, json.loads(state.read_bytes()))
         raise
     return s
 
@@ -322,7 +426,15 @@ def main():
     require(sys.platform == "win32" and ROOT.is_absolute(), "Need Windows and LOCALAPPDATA.")
     require(a.action == "install" or (a.port is None and a.upstream_port is None and not a.probe),
             "Options are for install only.")
+    with exclusive():
+        execute(a)
+
+
+def execute(a):
     state = ROOT / "active.json"
+    if a.action == "rollback" and not state.exists():
+        print("No active installation. Nothing to undo.")
+        return
     if a.action == "install" and not state.exists():
         s = install(8787 if a.port is None else a.port, a.upstream_port or 0, state)
     else:
@@ -334,16 +446,9 @@ def main():
                 s["upstream"] == (f"http://{HOST}:{a.upstream_port}" if a.upstream_port else "")),
                 "Different options. Roll back first.")
         if a.action == "rollback":
-            raw = CONFIG.read_bytes()
-            restored = edit(raw, s, remove=True)
-            require(startup() == s["run"], "Login entry changed.")
-            owner(s)
-            replace(CONFIG, raw, restored)
-            startup((s["run"], None))
-            stop(s)
-            state.rename(Path(s["dir"]) / "rolled-back.json")
-            print("Rolled back. Retained private files:", s["dir"])
-            return
+            return rollback(state, s)
+        require(s.get("phase", "active") == "active",
+                "Interrupted operation. Run bili.py rollback before retrying.")
         if a.action in {"start", "install"}:
             verify_config(s)
             start(s)
@@ -359,4 +464,6 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         print("FAILED:", type(exc).__name__, exc, file=sys.stderr)
+        if (ROOT / "active.json").exists():
+            print("To undo or resume recovery: python -I -B bili.py rollback", file=sys.stderr)
         sys.exit(1)

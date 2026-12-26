@@ -1,0 +1,211 @@
+"""Offline fault injection against the actual install/rollback commands."""
+from contextlib import ExitStack, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bili
+
+
+class RecoveryTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.config = folder / "config.toml"
+        self.original = b'# owned by user\nmodel = "example"\n'
+        self.config.write_bytes(self.original)
+        self.root = folder / "data"
+        self.state = self.root / "active.json"
+        self.registration = None
+        self.listener = None
+        self.fail_delete = self.fail_stop = False
+        self.stops = 0
+        self.check_hook = lambda s: None
+        stack.enter_context(redirect_stdout(StringIO()))
+        stack.enter_context(patch.dict(os.environ, {}, clear=True))
+        stack.enter_context(patch.object(sys, "platform", "win32"))
+        stack.enter_context(patch.object(sys, "executable", str(folder / "python.exe")))
+        (folder / "pythonw.exe").touch()
+        stack.enter_context(patch.object(bili.shutil, "which", side_effect=lambda name: name))
+        stack.enter_context(patch.object(bili.socket, "getaddrinfo",
+                                         return_value=[(0, 0, 0, "", ("127.0.0.1", 8787))]))
+        stack.enter_context(patch.object(bili.sp, "check_output", return_value=b"24"))
+        stack.enter_context(patch.object(bili.sp, "run", side_effect=self.npm))
+        stack.enter_context(patch.multiple(
+            bili, ROOT=self.root, CONFIG=self.config, login=lambda: None,
+            startup=self.startup, start=self.start, powershell=self.shell,
+            check=lambda s: self.check_hook(s)))
+
+    def npm(self, args, cwd, **kwargs):
+        self.assertEqual(json.loads(self.state.read_bytes())["phase"], "preparing")
+        dist = Path(cwd) / "node_modules/billion-context/dist"
+        dist.mkdir(parents=True)
+        for name in ("index.js", "mcp.js"):
+            (dist / name).touch()
+
+    def shell(self, script, s, pid=0):
+        if not pid:
+            return {"ours": "42", "foreign": "busy", None: ""}[self.listener]
+        self.assertEqual((self.listener, pid), ("ours", 42))
+        self.stops += 1
+        if self.fail_stop:
+            raise TimeoutError("stop")
+        self.listener = None
+
+    def start(self, s):
+        self.listener = "ours"
+
+    def startup(self, value=None):
+        if value is None:
+            return self.registration
+        expected, new = value
+        self.assertEqual(expected, self.registration)
+        if new is None and self.fail_delete:
+            raise PermissionError("login")
+        self.registration = new
+
+    def command(self, action):
+        with patch.object(sys, "argv", ["bili.py", action]):
+            bili.main()
+
+    def test_concurrent_write_then_check_failure(self):
+        extra = b'\n[projects.new]\ntrust_level="untrusted"\n'
+
+        def fail(s):
+            with self.config.open("ab") as f:
+                f.write(extra)
+            raise RuntimeError("MCP failed")
+
+        self.check_hook = fail
+        with self.assertRaises(RuntimeError):
+            self.command("install")
+        self.assertEqual(self.config.read_bytes(), self.original + extra)
+        self.assertIsNone(self.registration)
+        self.assertIsNone(self.listener)
+        self.command("rollback")
+
+    def test_retry_login_removal(self):
+        self.command("install")
+        self.fail_delete = True
+        with self.assertRaises(PermissionError):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.fail_delete = False
+        self.command("rollback")
+        self.command("rollback")
+        self.assertIsNone(self.registration)
+        self.assertIsNone(self.listener)
+        self.command("install")
+
+    def test_retry_stop(self):
+        self.command("install")
+        self.fail_stop = True
+        with self.assertRaises(TimeoutError):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.assertIsNone(self.registration)
+        self.assertEqual(self.config.read_bytes(), self.original)
+        new = b'openai_base_url = "https://example.org"\n'
+        self.config.write_bytes(new + self.original)
+        self.fail_stop = False
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), new + self.original)
+        self.assertIsNone(self.listener)
+        self.assertFalse(self.state.exists())
+
+    def test_foreign_listener_survives(self):
+        self.command("install")
+        self.listener = "foreign"
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertIsNone(self.registration)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.listener, "foreign")
+        self.assertEqual(self.stops, 0)
+
+    def test_abrupt_exit_after_replace(self):
+        commit = bili.replace
+
+        def interrupt(path, before, after):
+            commit(path, before, after)
+            if path == self.config:
+                raise KeyboardInterrupt()
+
+        # Simulate process death: no exception handler has a chance to clean up.
+        with patch.object(bili, "replace", interrupt), patch.object(bili, "rollback"):
+            with self.assertRaises(KeyboardInterrupt):
+                self.command("install")
+        self.assertEqual(json.loads(self.state.read_bytes())["phase"], "writing")
+        self.assertIn(b"openai_base_url", self.config.read_bytes())
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            self.command("install")
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertIsNone(self.listener)
+
+    def test_failed_install_and_failed_auto_recovery(self):
+        self.fail_delete = True
+
+        def fail(s):
+            self.config.write_bytes(b"# concurrent\n" + self.config.read_bytes())
+            raise RuntimeError("check")
+
+        self.check_hook = fail
+        with self.assertRaises(PermissionError):
+            self.command("install")
+        self.assertEqual(self.config.read_bytes(), b"# concurrent\n" + self.original)
+        self.assertEqual(json.loads(self.state.read_bytes())["phase"], "removing_login")
+        self.fail_delete = False
+        self.command("rollback")
+        self.assertIsNone(self.registration)
+        self.assertIsNone(self.listener)
+
+    def test_config_write_denied_keeps_live_service_and_journal(self):
+        self.command("install")
+        commit = bili.replace
+
+        def deny(path, before, after):
+            if path == self.config:
+                raise PermissionError("config locked")
+            commit(path, before, after)
+
+        with patch.object(bili, "replace", deny), self.assertRaises(PermissionError):
+            self.command("rollback")
+        self.assertTrue(self.state.exists())
+        self.assertEqual(self.listener, "ours")
+        self.assertIsNotNone(self.registration)
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+
+    def test_replay_after_side_effect_before_checkpoint(self):
+        self.command("install")
+        s = json.loads(self.state.read_bytes())
+        self.config.write_bytes(self.original)
+        self.registration = None
+        s.pop("phase")  # pre-journal installation
+        self.state.write_text(json.dumps(s), encoding="utf-8")
+        self.command("rollback")
+        self.assertFalse(self.state.exists())
+        self.assertIsNone(self.listener)
+
+    def test_foreign_login_entry_survives(self):
+        self.command("install")
+        self.registration = "other"
+        self.command("rollback")
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertEqual(self.registration, "other")
+
+    def test_single_writer(self):
+        with bili.exclusive(), self.assertRaisesRegex(RuntimeError, "busy"):
+            self.command("install")
+
+
+if __name__ == "__main__":
+    unittest.main()

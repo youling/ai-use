@@ -23,7 +23,7 @@
 
 ```powershell
 Set-Location capabilities/codex-bili
-python -I -B -c "import sys,unittest; sys.path.insert(0,'.'); unittest.main(module='test_bili')"
+python -I -B -m unittest discover -s . -v
 if ($LASTEXITCODE -ne 0) { throw '离线测试失败' }
 python -I -B bili.py install --probe
 ```
@@ -69,7 +69,29 @@ python -I -B bili.py install --probe
 | 开关其他网关后失效 | 对比备份和当前顶层地址。曾观察到 Magpie 断开 Codex 并改写配置后，Bili 服务仍在线、模型流量消失。[该版本的判断](https://github.com/yetone/magpie/blob/v0.1.7083/internal/agent/codex.go#L3405-L3409)按主机前缀与路径后缀匹配。使用 `localhost` 规避当时对 `127.0.0.1` 的误判，仍需检查后续版本 |
 | 长对话 400 / 502 | 区分上游摘要拒绝、有效模型窗口和代理连通性。先保存关键结论与工作指针，缩小输入，必要时用 Codex 原生 `/compact` 或新会话接续。压缩无法扩大模型本身的窗口 |
 
-回滚时保存工作，运行 `python -I -B bili.py rollback`，再完全重启桌面。脚本备份当前配置、仅移除可识别的接线、撤销自己的登录项、停止自己启动的 Bili。安装目录和备份留作核对。若原来没有配置文件，可能留下空文件。若相关行被重排、修改或登录项归属不符，先人工比对，保留后来新增的设置，避免整份覆盖。没有仓库副本时，可从 `active.json` 的 `dir` 找到已安装的同版脚本。
+### Codex 已经离线时，怎样自行恢复
+
+保存工作。用安装时同一个 Windows 用户打开 **PowerShell**，若安装时自定义过 `CODEX_HOME`，先设回该目录。以下命令无需网络、模型或仓库副本。在安装器目录也可以直接运行 `python -I -B bili.py rollback`。
+
+```powershell
+$state = Join-Path $env:LOCALAPPDATA 'ai-use\codex-bili\active.json'
+if (Test-Path -LiteralPath $state) {
+    $installDir = (Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json).dir
+    python -I -B (Join-Path $installDir 'bili.py') rollback
+} else {
+    Write-Output '没有待恢复记录。若仍离线，检查配置备份及当前路由。'
+}
+```
+
+1. 脚本在安装依赖、启动服务和改配置前将进度写入 `active.json`。安装检查失败会尝试自动撤销，若断电或中途失败，重新运行上面的命令。不要手动删除进度文件。
+2. 先从当前配置中撤销自己的地址和 MCP，保留同期无关编辑。配置写入受阻时先解除文件占用，再重试。若有人改过受管配置，请与备份逐项核对，保留其他设置，避免整份覆盖。
+3. 接着移除自己的登录项，最后停止自己的进程。若某步失败，处理报错后再次回滚，已完成的步骤会跳过。其他程序接管端口或登录项时会保留对方。回滚后完全重启 Codex 桌面，再决定是否重装。脚本保留安装目录、备份和已结束的记录。原来没有配置文件时可能留下空文件。
+
+旧版安装成功且有记录时，请用新版仓库里的 `bili.py rollback` 处理。旧版安装失败且从未留下记录时，无法自动认领相关修改，应先对照配置备份检查。
+
+### 复审时怎样重跑实测
+
+在同一提交的 `capabilities/codex-bili` 目录执行 `python -I -B verify_live.py --real-request`，需要代理时追加 `--upstream-port` 和已确认的端口。该命令会下载锁定依赖并使用一次真实模型请求。它把配置、端口和注册表项放到测试位置，实际执行登录命令，在原账号上用临时 CLI 参数传入测试配置的接线，核对回复与同会话用量，再用另一个监听器占用原端口，验证回滚后仍可连接。仅在具备相应授权的 Windows 环境执行。[CI](../.github/workflows/codex-bili.yml) 只做离线测试，不用账号。实测记录见 [Issue #206](https://github.com/youling/ai-use/issues/206)。
 
 ## 已验证的边界
 

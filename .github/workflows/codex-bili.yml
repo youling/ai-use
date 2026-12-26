@@ -1,0 +1,28 @@
+name: Codex Bili recovery
+on:
+  pull_request:
+    paths: ['capabilities/codex-bili/**', '.github/workflows/codex-bili.yml']
+  push:
+    branches: [main]
+    paths: ['capabilities/codex-bili/**', '.github/workflows/codex-bili.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Offline installation, failure injection and recovery
+        working-directory: capabilities/codex-bili
+        run: python -I -B -m unittest discover -s . -v
