@@ -14,6 +14,8 @@ secret/output invariant 见 [AGENTS.md](../AGENTS.md) 的共同原则；public c
 
 按任务阶段调节模型推理强度：见 [Adaptive Reasoning Effort](ADAPTIVE_REASONING_EFFORT.md)。它只提供 provider-agnostic 实践映射；Fresh/takeover 与 steady/escalation 的 normative owner 仍在 Reconnaissance / Agent Interface。
 
+部署采用 Magpie 时，按需读取 [Magpie AI 网关](MAGPIE_GATEWAY.md)，核对多供应商、账号池、Library 分发与宿主接入。
+
 需要周期观察项目、发现待审/疑似失联/真实 Human Gate，或生成每日恢复摘要时，按需读取 [Architect Watch & Daily Brief](ARCHITECT_WATCH_AND_BRIEF.md)。health class 与 brief 都是派生 read model，不是第二 Work state。
 
 对既有来源或接口取证、解释零结果、比较计数或准备证据回执时，按需读取 [探测与验证作业手册](PROBE_AND_VERIFY_PLAYBOOK.md)：清点来源、检查正控与口径、按风险验证，区分私域原件、公开输出与 secret，并按当前授权选择传输。它是实践指南，不增加统一验证门；工作区隔离与验证政策仍由 Agent Interface / Constitution 负责。
