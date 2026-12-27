@@ -22,7 +22,7 @@
 
 ## CRAFT-004 WinX-PS7
 
-**未发布。** 这份候选脚本面向希望更新 PowerShell 7 并通过 Win+X 打开它的 Windows 用户。当前只记录验收进度，不提供安装包。
+[下载 RC5 并查看使用与撤销说明](../capabilities/winx-ps7/README.md)。面向希望更新 PowerShell 7 并通过 Win+X 打开它的 Windows 用户。
 
 **RC5 独立复审。** 在隔离的启动脚本、真实临时注册表项和文件锁上，复测了 RC4 撤销重试覆盖用户菜单选择的问题。RC5 在写入结果未知时停止自动改写，已还原但清理失败时只重试清理。用户随后修改的菜单和启动脚本均保留。旧菜单分支使用模拟的 Windows 10 版本号，Windows Terminal 使用配置副本。
 

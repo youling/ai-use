@@ -11,7 +11,7 @@
 
 ## 待验收工具
 
-- [WinX-PS7 复审与实机验收](BACKLOG.md#craft-004-winx-ps7)。供 Windows 维护者核对 PowerShell 7 更新、Win+X 入口切换和撤销行为。脚本尚未发布。
+- [WinX-PS7 复审与实机验收](BACKLOG.md#craft-004-winx-ps7)。供 Windows 维护者核对 PowerShell 7 更新、Win+X 入口切换和撤销行为。[RC5 下载与操作说明](../capabilities/winx-ps7/README.md)。
 
 ## 从一次观察到采用
 
